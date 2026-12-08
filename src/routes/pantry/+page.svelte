@@ -17,9 +17,13 @@
 	import ItemSearch from '#lib/components/ItemSearch.svelte';
 	import { matchesItemSearch } from '#lib/components/item-search.js';
 	import { formatQuantity } from '#lib/format.js';
+	import { groupByCategory, type CategorySection } from '#lib/utils/group-by-category.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { useRefetchOnVisible } from '#lib/refetch-on-visible.svelte.js';
-	import { createPantryCollapse } from '#lib/utils/pantry-collapse.js';
+	import {
+		createSectionCollapse,
+		PANTRY_COLLAPSED_STORAGE_KEY
+	} from '#lib/utils/section-collapse.js';
 	import { unitLabels } from '#lib/units.js';
 	import { errorMessage } from '#lib/forms.js';
 	import { buildTourContext, continueOnboardingTour } from '#lib/utils/tour.js';
@@ -89,66 +93,19 @@
 	// «Agotados», los productos se reparten en secciones — una por categoría
 	// de la familia, en SU orden (posición; `listCategories` ya las trae
 	// ordenadas), y «Sin categoría» al final. Sin categorías en la familia no
-	// hay secciones que pintar: la lista queda plana, como siempre. ----
-
-	/** La clave de sección de los productos sin categoría (id `null` no vale de clave). */
-	const UNCATEGORIZED_KEY = 'uncategorized';
-
-	/** Una sección de la vista: su título visible y los productos que la llenan. */
-	interface PantrySection {
-		key: string;
-		title: string;
-		items: PantryRow[];
-	}
-
-	/**
-	 * Reparte los productos (ya alfabéticos, lo trae el load) en secciones por
-	 * su categoría. Solo aparecen las categorías CON productos aquí — una
-	 * sección vacía solo añadiría ruido —, así que «En casa» y «Agotados»
-	 * pueden repartirse distinto: una categoría agotada entera no encabeza
-	 * «En casa». Los productos van en el orden que trajeron, dentro de su
-	 * sección.
-	 */
-	function groupByCategory(items: PantryRow[]): PantrySection[] {
-		const sections: PantrySection[] = [];
-		let remainingList = items;
-		for (const category of data.categories) {
-			const categoryItems = remainingList.filter((item) => item.categoryId === category.id);
-			if (categoryItems.length > 0) {
-				sections.push({ key: category.id, title: category.name, items: categoryItems });
-				remainingList = remainingList.filter((item) => item.categoryId !== category.id);
-			}
-		}
-
-		// Con una categoría borrada ENTRE las dos consultas del load, algún
-		// producto puede venir con la FK aún puesta y el nombre ya a null
-		// (SetNull en vuelo): no se pierde — sección extra al final, antes de
-		// «Sin categoría», con el título de sin categoría.
-		const orphans = remainingList.filter((item) => item.categoryId !== null);
-		if (orphans.length > 0) {
-			sections.push({
-				key: 'borradas',
-				title: m.pantry_section_uncategorized(),
-				items: orphans
-			});
-		}
-
-		// «Sin categoría» SIEMPRE al final (issue #176).
-		const uncategorized = remainingList.filter((item) => item.categoryId === null);
-		if (uncategorized.length > 0) {
-			sections.push({
-				key: UNCATEGORIZED_KEY,
-				title: m.pantry_section_uncategorized(),
-				items: uncategorized
-			});
-		}
-		return sections;
-	}
+	// hay secciones que pintar: la lista queda plana, como siempre. El
+	// reparto vive en el util compartido con la lista de la compra (#306):
+	// `groupByCategory` solo crea secciones CON productos, así que las
+	// categorías sin matches del buscador colapsan solas. ----
 
 	/** ¿Hay categorías en la familia? Decide secciones frente a lista plana. */
 	const withCategories = $derived(data.categories.length > 0);
-	const homeSections = $derived(groupByCategory(enCasa));
-	const depletedSections = $derived(groupByCategory(depleted));
+	const homeSections = $derived(
+		groupByCategory(enCasa, data.categories, m.pantry_section_uncategorized())
+	);
+	const depletedSections = $derived(
+		groupByCategory(depleted, data.categories, m.pantry_section_uncategorized())
+	);
 
 	// ---- Colapsar secciones (#209): la cabecera de cada categoría es un
 	// disclosure — chevron, contador de productos y aria-expanded — y el
@@ -156,10 +113,10 @@
 	// separado) vive en un SvelteSet persistido en localStorage, así que
 	// sobrevive a la recarga. Por defecto TODO expandido: el conjunto sólo
 	// recuerda las colapsadas. ----
-	const pantryCollapse = createPantryCollapse();
+	const pantryCollapse = createSectionCollapse(PANTRY_COLLAPSED_STORAGE_KEY);
 
 	/** La clave de UNA sección en el conjunto colapsado: prefijo + categoría. */
-	function collapseKey(prefix: string, section: PantrySection): string {
+	function collapseKey(prefix: string, section: CategorySection<PantryRow>): string {
 		return `${prefix}-${section.key}`;
 	}
 
@@ -624,7 +581,7 @@
 		     nombre accesible de la sección) y sus productos, en el orden de la
 		     familia. Sin categorías en la familia, la sección única no lleva
 		     cabecera: la lista queda plana, como siempre. -->
-		{#snippet categorySection(section: PantrySection, prefix: string)}
+		{#snippet categorySection(section: CategorySection<PantryRow>, prefix: string)}
 			{@const sectionKey = collapseKey(prefix, section)}
 			<section aria-labelledby={withCategories ? `${prefix}-${section.key}` : undefined}>
 				{#if withCategories}

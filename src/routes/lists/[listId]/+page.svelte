@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Plus from '@lucide/svelte/icons/plus';
 	import ShoppingBasket from '@lucide/svelte/icons/shopping-basket';
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
@@ -10,7 +11,13 @@
 	import { matchesItemSearch } from '#lib/components/item-search.js';
 	import { COLOR_CHIP, ICONS, type ListColor, type ListIcon } from '#lib/list-visuals.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { getLocale } from '#lib/paraglide/runtime.js';
 	import { useRefetchOnVisible } from '#lib/refetch-on-visible.svelte.js';
+	import { groupByCategory, type CategorySection } from '#lib/utils/group-by-category.js';
+	import {
+		createSectionCollapse,
+		LIST_COLLAPSED_STORAGE_KEY
+	} from '#lib/utils/section-collapse.js';
 	import { continueOnboardingTour } from '#lib/utils/tour.js';
 	import { SvelteMap } from 'svelte/reactivity';
 	import EditItemModal from './EditItemModal.svelte';
@@ -94,6 +101,40 @@
 
 	/** Los comprados SIN filtrar (#208): finalizar es una acción de LISTA — el botón y el modal no desaparecen al filtrar. */
 	const purchasedAllItems = $derived(data.items.filter((item) => isPurchased(item)));
+
+	// ---- Agrupado por categorías (#306): dentro de «Pendientes», los items
+	// se reparten en secciones — una por categoría de la familia, en SU orden
+	// (posición; `listCategories` ya las trae ordenadas) — y «Sin categoría»
+	// al final, igual que la despensa (#174/#176). «Comprados» NO se agrupa:
+	// queda como bloque plano de siempre. Sin categorías en la familia no hay
+	// secciones que pintar: la lista queda plana, con el orden de siempre.
+	// El reparto vive en el util compartido con la despensa: `groupByCategory`
+	// solo crea secciones CON items, así que las categorías sin matches del
+	// buscador colapsan solas. ----
+	const withCategories = $derived(data.categories.length > 0);
+
+	/**
+	 * Los pendientes ALFABÉTICOS (#306): dentro de cada sección de categoría
+	 * el orden es por nombre, como la despensa (que lo trae del servidor;
+	 * aquí el servidor trae el `order` de inserción). Se ordena ANTES de
+	 * agrupar: el reparto del util conserva el orden que traen. Sin
+	 * categorías en la familia la lista no se agrupa y manda el `order`, así
+	 * que este orden solo aplica al agrupado.
+	 */
+	const pendingSorted = $derived(
+		[...pendingItems].sort((a, b) => a.name.localeCompare(b.name, getLocale()))
+	);
+	const pendingSections = $derived(
+		groupByCategory(pendingSorted, data.categories, m.items_section_uncategorized())
+	);
+
+	// ---- Colapsar secciones (#306, igual que la despensa en #209): la
+	// cabecera de cada categoría es un disclosure — chevron, contador de
+	// items y aria-expanded — y el estado vive en un SvelteSet persistido en
+	// localStorage (clave propia de la lista), así que sobrevive a la
+	// recarga. Por defecto TODO expandido: el conjunto sólo recuerda las
+	// colapsadas. ----
+	const listCollapse = createSectionCollapse(LIST_COLLAPSED_STORAGE_KEY);
 
 	/** El toque en el checkbox: el optimista se pinta antes del envío. */
 	function handleToggle(id: string, checked: boolean) {
@@ -209,6 +250,52 @@
 			/>
 		{/snippet}
 
+		<!-- Una sección por categoría (#306, igual que la despensa #176): su
+		     cabecera (con id, para el nombre accesible de la sección) y sus
+		     items alfabéticos, en el orden de la familia. El disclosure
+		     replica la despensa (#209): chevron que gira al plegar, contador
+		     de items y aria-expanded/aria-controls; la etiqueta accesible
+		     viaja en el mensaje con el estado y el `uppercase` va también en
+		     el botón porque los controles de formulario no lo heredan.
+		     Colapsada, la lista NO se esconde con `hidden`: su clase `flex`
+		     pisaría el `display: none` del atributo (los estilos de autor
+		     ganan a los del navegador), así que se retira del DOM — mientras
+		     tanto `aria-controls` apunta a un id ausente y no hace daño. -->
+		{#snippet categorySection(section: CategorySection<Item>)}
+			{@const sectionKey = `pending-${section.key}`}
+			<section aria-labelledby={`pending-${section.key}`}>
+				<h3
+					id={`pending-${section.key}`}
+					class="text-xs font-semibold tracking-wide uppercase opacity-50"
+				>
+					<button
+						type="button"
+						class="flex cursor-pointer items-center gap-1 uppercase hover:opacity-80"
+						aria-expanded={!listCollapse.isCollapsed(sectionKey)}
+						aria-controls={`pending-${section.key}-list`}
+						aria-label={listCollapse.isCollapsed(sectionKey)
+							? m.items_section_expand({ name: section.title })
+							: m.items_section_collapse({ name: section.title })}
+						onclick={() => listCollapse.toggle(sectionKey)}
+					>
+						<ChevronDown
+							aria-hidden="true"
+							class={`size-3.5 shrink-0 transition-transform ${listCollapse.isCollapsed(sectionKey) ? '-rotate-90' : ''}`}
+						/>
+						{section.title}
+						<span class="badge badge-ghost badge-sm">{section.items.length}</span>
+					</button>
+				</h3>
+				{#if !listCollapse.isCollapsed(sectionKey)}
+					<ol id={`pending-${section.key}-list`} class="mt-2 flex list-none flex-col gap-2">
+						{#each section.items as item (item.id)}
+							{@render itemRow(item)}
+						{/each}
+					</ol>
+				{/if}
+			</section>
+		{/snippet}
+
 		{#if filteredItems.length === 0}
 			<!-- Sin resultados (#208): la consulta del buscador no casa con
 			     ningún artículo; no es el estado vacío de la lista. -->
@@ -216,18 +303,30 @@
 		{:else}
 			<!-- Separación visual (checklist #69): pendientes arriba; los
 			     comprados, debajo, atenuados y tachados. La cabecera de
-			     «Pendientes» solo cuando hay comprados (si no, sobra). -->
+			     «Pendientes» solo cuando hay comprados (si no, sobra).
+			     Con categorías (#306), los pendientes van agrupados en
+			     secciones colapsables; sin ellas, el bloque plano de
+			     siempre con el orden del servidor. «Comprados» NO se
+			     agrupa: bloque plano en ambos casos. -->
 			{#if pendingItems.length > 0}
 				{#if purchasedItems.length > 0}
 					<h2 class="mt-4 text-sm font-semibold tracking-wide uppercase opacity-60">
 						{m.items_section_pending()}
 					</h2>
 				{/if}
-				<ol class="mt-4 flex list-none flex-col gap-2">
-					{#each pendingItems as item (item.id)}
-						{@render itemRow(item)}
-					{/each}
-				</ol>
+				{#if withCategories}
+					<div class={`flex flex-col gap-4 ${purchasedItems.length > 0 ? 'mt-2' : 'mt-4'}`}>
+						{#each pendingSections as section (section.key)}
+							{@render categorySection(section)}
+						{/each}
+					</div>
+				{:else}
+					<ol class="mt-4 flex list-none flex-col gap-2">
+						{#each pendingItems as item (item.id)}
+							{@render itemRow(item)}
+						{/each}
+					</ol>
+				{/if}
 			{/if}
 
 			{#if purchasedItems.length > 0}
