@@ -29,6 +29,13 @@
 		"audit": "bun audit --audit-level=moderate --ignore=GHSA-ggr8-5vv4-36mx --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-3g3m-2fjr-6pw4"
 	},
 	"packageManager": "bun@1.4.4",
+	"overrides": {
+		"tar": "^8.1.5",
+		"glob": "^14.0.6",
+		"minimatch": "^11.0.8",
+		"effect": "^3.22.6",
+		"mysql2": "^3.26.1"
+	},
 	"engines": {
 		"node": ">=24",
 		"bun": ">=1.4.0"
@@ -41,7 +48,7 @@
 		"@readme/openapi-parser": "^10.0.0",
 		"@scalar/api-reference": "1.77.0",
 		"@sveltejs/adapter-node": "^6.0.0",
-		"@sveltejs/adapter-vercel": "^7.0.0",
+		"@sveltejs/adapter-vercel": "^7.0.5",
 		"@sveltejs/kit": "^3.0.0",
 		"@sveltejs/vite-plugin-svelte": "^7.2.0",
 		"@tailwindcss/vite": "^4.3.0",
