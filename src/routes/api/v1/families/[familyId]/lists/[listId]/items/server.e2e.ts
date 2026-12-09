@@ -208,12 +208,16 @@ test('camino feliz: 201 con el item (order del servidor), visible en el GET y en
 	expect(listView.items[2]).toEqual(created);
 
 	// Coherencia UI ↔ API: la web pinta el item creado por API, con su
-	// cantidad, unidad y chip de categoría, al final de los pendientes.
+	// cantidad, unidad y chip de categoría. Con categorías en la familia
+	// (#306) la web NO pinta el `order` de inserción: los pendientes van
+	// agrupados — «Lácteos» primero (su posición) y «Sin categoría» al
+	// final, alfabético dentro de cada sección. El `order` solo manda en
+	// familias sin categorías.
 	await page.goto(`/lists/${list.id}`);
 	await waitForHydration(page);
 	const leche = page.locator('li', { hasText: 'Leche entera' });
 	await expect(leche).toBeVisible();
 	await expect(leche.getByText('2 L')).toBeVisible();
 	await expect(leche.getByText('Lácteos')).toBeVisible();
-	await expect(page.locator('ol > li')).toHaveText([/Pan/, /Huevos/, /Leche entera/, /Plátanos/]);
+	await expect(page.locator('ol > li')).toHaveText([/Leche entera/, /Huevos/, /Pan/, /Plátanos/]);
 });

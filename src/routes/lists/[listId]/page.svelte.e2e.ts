@@ -923,15 +923,18 @@ test('el buscador filtra la lista en cliente (#208)', async ({ page }) => {
 	await expect(page.locator('ol > li')).toHaveCount(3);
 
 	// Filtrar por nombre SIN acentos: «telefono» encuentra «Teléfono fijo»,
-	// que sale solo — ni leche ni el pan comprado casan.
+	// que sale solo — ni leche ni el pan comprado casan. El agrupado (#306)
+	// se aplica DESPUÉS de filtrar: la sección sin matches desaparece sola.
 	await search.fill('telefono');
 	await expect(page.locator('li', { hasText: 'Teléfono fijo' })).toBeVisible();
 	await expect(page.locator('ol > li')).toHaveCount(1);
+	await expect(page.locator('section h3')).toHaveText([/^\s*Sin categoría\s*1$/]);
 
 	// La categoría casa igual que el nombre: «lacteos» encuentra la leche.
 	await search.fill('lacteos');
 	await expect(page.locator('li', { hasText: 'Leche' })).toBeVisible();
 	await expect(page.locator('ol > li')).toHaveCount(1);
+	await expect(page.locator('section h3')).toHaveText([/^\s*Lácteos\s*1$/]);
 
 	// Consulta sin matches: mensaje propio (no el estado vacío de la lista),
 	// sin secciones que pintar.
@@ -939,14 +942,20 @@ test('el buscador filtra la lista en cliente (#208)', async ({ page }) => {
 	await expect(page.getByText('Ningún artículo coincide con la búsqueda.')).toBeVisible();
 	await expect(page.getByText(/Esta lista está vacía/)).toHaveCount(0);
 	await expect(page.locator('ol')).toHaveCount(0);
+	await expect(page.locator('section h3')).toHaveCount(0);
 
 	// Finalizar compra se ancla a los comprados SIN filtrar (#208): es una
 	// acción de lista y sigue ahí aunque la búsqueda deje fuera al pan.
 	await expect(page.getByRole('button', { name: 'Finalizar compra' })).toBeVisible();
 
-	// Limpiar restaura la lista completa: los tres y el mensaje fuera.
+	// Limpiar restaura la lista completa: los tres, con sus dos secciones de
+	// pendientes (#306) y el mensaje fuera.
 	await page.getByRole('button', { name: 'Limpiar la búsqueda' }).click();
 	await expect(page.locator('ol > li')).toHaveCount(3);
+	await expect(page.locator('section h3')).toHaveText([
+		/^\s*Lácteos\s*1$/,
+		/^\s*Sin categoría\s*1$/
+	]);
 	await expect(search).toHaveValue('');
 	await expect(page.getByText('Ningún artículo coincide con la búsqueda.')).toHaveCount(0);
 });
@@ -970,4 +979,135 @@ test('finalizar compra con filtro activo resume TODOS los comprados (#208)', asy
 	const dialog = page.locator('dialog[open]');
 	await expect(dialog.getByText('Leche')).toBeVisible();
 	await expect(dialog.getByText('Pan')).toBeVisible();
+});
+
+test('agrupa los pendientes por categorias en su orden, alfabeticos dentro, con Sin categoria al final (#306)', async ({
+	page
+}) => {
+	const user = await createUser();
+	const family = await createFamily({ owner: user });
+	const list = await createList({ familyId: family.id, name: 'Super' });
+	const dairy = await createCategory({ familyId: family.id, name: 'Lácteos', position: 0 });
+	const fruits = await createCategory({ familyId: family.id, name: 'Frutas', position: 1 });
+	// Sin items: una categoría vacía no encabeza ninguna sección.
+	await createCategory({ familyId: family.id, name: 'Limpieza', position: 2 });
+	// El `order` es de inserción (Yogur antes que Leche entera); el agrupado
+	// los reordena ALFABÉTICOS dentro de su sección (#306).
+	await createItem({ listId: list.id, name: 'Yogur', categoryId: dairy.id, order: 0 });
+	await createItem({ listId: list.id, name: 'Leche entera', categoryId: dairy.id, order: 1 });
+	await createItem({ listId: list.id, name: 'Manzana', categoryId: fruits.id, order: 2 });
+	await createItem({ listId: list.id, name: 'Pan', order: 3 });
+	await createItem({ listId: list.id, name: 'Aceite', order: 4 });
+	// Comprado: NO se agrupa — bloque plano de siempre.
+	await createItem({ listId: list.id, name: 'Bolsas', purchased: true, order: 5 });
+	await seedSession(page, user);
+
+	await page.goto(`/lists/${list.id}`);
+	await waitForHydration(page);
+
+	// Secciones en el orden de la familia (posición); «Sin categoría» al
+	// final. La cabecera colapsable añade a cada título su contador de items:
+	// el `\s*` tolera los renglones que el navegador mete entre chevron,
+	// título y contador.
+	const titulos = page.locator('section h3');
+	await expect(titulos).toHaveText([
+		/^\s*Lácteos\s*2$/,
+		/^\s*Frutas\s*1$/,
+		/^\s*Sin categoría\s*2$/
+	]);
+
+	// Cada item en SU sección y ALFABÉTICO dentro de ella, no en el orden de
+	// inserción: «Leche entera» (order 1) sale antes que «Yogur» (order 0).
+	const lacteos = page.getByRole('region', { name: 'Lácteos' });
+	await expect(lacteos.locator('li', { hasText: 'Leche entera' })).toBeVisible();
+	await expect(lacteos.locator('li', { hasText: 'Yogur' })).toBeVisible();
+	await expect(lacteos.locator('ol > li').first()).toContainText('Leche entera');
+	await expect(
+		page.getByRole('region', { name: 'Frutas' }).locator('li', { hasText: 'Manzana' })
+	).toBeVisible();
+	const sinCategoria = page.getByRole('region', { name: 'Sin categoría' });
+	await expect(sinCategoria.locator('li', { hasText: 'Aceite' })).toBeVisible();
+	await expect(sinCategoria.locator('li', { hasText: 'Pan' })).toBeVisible();
+	await expect(sinCategoria.locator('ol > li').first()).toContainText('Aceite');
+
+	// El comprado queda en SU bloque plano, fuera de las secciones (#306).
+	await expect(page.getByRole('heading', { name: 'Comprados' })).toBeVisible();
+	await expect(sinCategoria.locator('li', { hasText: 'Bolsas' })).toHaveCount(0);
+	await expect(page.locator('ol > li', { hasText: 'Bolsas' })).toBeVisible();
+	await expect(page.locator('ol > li')).toHaveCount(6);
+});
+
+test('las secciones se colapsan desde su cabecera y el estado sobrevive a la recarga (#306)', async ({
+	page
+}) => {
+	const user = await createUser();
+	const family = await createFamily({ owner: user });
+	const list = await createList({ familyId: family.id, name: 'Super' });
+	const dairy = await createCategory({ familyId: family.id, name: 'Lácteos', position: 0 });
+	await createItem({ listId: list.id, name: 'Yogur', categoryId: dairy.id, order: 0 });
+	await createItem({ listId: list.id, name: 'Leche entera', categoryId: dairy.id, order: 1 });
+	await seedSession(page, user);
+
+	await page.goto(`/lists/${list.id}`);
+	await waitForHydration(page);
+
+	// Por defecto TODO expandido: la vista de hoy no cambia.
+	const cabecera = page.locator(`#pending-${dairy.id} button`);
+	const lista = page.locator(`#pending-${dairy.id}-list`);
+	await expect(cabecera).toHaveAttribute('aria-expanded', 'true');
+	await expect(cabecera).toHaveAttribute('aria-controls', `pending-${dairy.id}-list`);
+	await expect(lista).toBeVisible();
+	await expect(lista.locator('li')).toHaveCount(2);
+
+	// Colapsar: la lista se retira, el chevron gira y el nombre accesible
+	// pasa a ofrecer expandir.
+	await cabecera.click();
+	await expect(cabecera).toHaveAttribute('aria-expanded', 'false');
+	await expect(lista).toBeHidden();
+	await expect(cabecera.locator('svg')).toHaveClass(/-rotate-90/);
+	await expect(cabecera).toHaveAttribute('aria-label', 'Expandir Lácteos');
+
+	// El estado viaja a localStorage con la clave PROPIA de la lista, no la
+	// de la despensa (#306).
+	const collapsed = await page.evaluate(() =>
+		JSON.parse(localStorage.getItem('list-collapsed-v1') ?? '[]')
+	);
+	expect(collapsed).toEqual([`pending-${dairy.id}`]);
+
+	// La recarga lo retoma: sigue plegada…
+	await page.reload();
+	await waitForHydration(page);
+	await expect(page.locator(`#pending-${dairy.id}-list`)).toBeHidden();
+	await expect(page.locator(`#pending-${dairy.id} button`)).toHaveAttribute(
+		'aria-expanded',
+		'false'
+	);
+
+	// …y expandir de nuevo la devuelve y vacía el recuerdo.
+	await page.locator(`#pending-${dairy.id} button`).click();
+	await expect(page.locator(`#pending-${dairy.id}-list`)).toBeVisible();
+	const raw = await page.evaluate(() => localStorage.getItem('list-collapsed-v1'));
+	expect(JSON.parse(raw ?? '[]')).toEqual([]);
+});
+
+test('sin categorias en la familia la lista queda plana, con el orden de siempre (#306)', async ({
+	page
+}) => {
+	const user = await createUser();
+	const family = await createFamily({ owner: user });
+	const list = await createList({ familyId: family.id, name: 'Super' });
+	// Orden de inserción: «Zumo» (order 0) sale primero aunque «Ajo» sea el
+	// alfabético anterior — SIN categorías el agrupado no aplica y manda el
+	// `order` del servidor, como siempre (#306).
+	await createItem({ listId: list.id, name: 'Zumo', order: 0 });
+	await createItem({ listId: list.id, name: 'Ajo', order: 1 });
+	await seedSession(page, user);
+
+	await page.goto(`/lists/${list.id}`);
+	await waitForHydration(page);
+
+	// Plana: ninguna cabecera de categoría y el orden del servidor intacto.
+	await expect(page.locator('section h3')).toHaveCount(0);
+	await expect(page.locator('ol > li').first()).toContainText('Zumo');
+	await expect(page.locator('ol > li').nth(1)).toContainText('Ajo');
 });
